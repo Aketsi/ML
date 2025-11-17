@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Webcam Recognition</title>
+
+    <!-- TensorFlow + Teachable Machine -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest"></script>
+
+    <style>
+        #webcam {
+            width: 300px;
+            height: 300px;
+            border: 8px solid red;
+            border-radius: 12px;
+        }
+        #webcam.detected {
+            border-color: limegreen;
+        }
+    </style>
+</head>
+
+<body>
+
+<h2>Webcam Recognition</h2>
+
+<select id="cameraSelect"></select>
+<br><br>
+
+<!-- Webcam -->
+<video id="webcam" autoplay playsinline></video>
+
+<!-- Predictions -->
+<h3>Predictions</h3>
+<div id="label-container"></div>
+
+<!-- Sound -->
+<audio id="ding" src="/static/face/ding.mp3"></audio>
+
+<script>
+    const modelURL = "/static/face/model/model.json";
+    const metadataURL = "/static/face/model/metadata.json";
+
+    let model, maxPredictions;
+    let stream;
+    let lastDing = 0;
+
+    // -------------------------------------------------
+    // Load model
+    // -------------------------------------------------
+    async function loadModel() {
+        model = await tmImage.load(modelURL, metadataURL);
+        maxPredictions = model.getTotalClasses();
+
+        const container = document.getElementById("label-container");
+        container.innerHTML = "";
+        for (let i = 0; i < maxPredictions; i++) {
+            const p = document.createElement("p");
+            p.id = "label-" + i;
+            container.appendChild(p);
+        }
+    }
+
+    // -------------------------------------------------
+    // Load cameras
+    // -------------------------------------------------
+    async function loadCameras() {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cameras = devices.filter(d => d.kind === "videoinput");
+
+        const select = document.getElementById("cameraSelect");
+        cameras.forEach((cam, i) => {
+            const option = document.createElement("option");
+            option.value = cam.deviceId;
+            option.text = cam.label || `Camera ${i+1}`;
+            select.appendChild(option);
+        });
+
+        select.onchange = () => startCamera(select.value);
+        startCamera(cameras[0].deviceId);
+    }
+
+    // -------------------------------------------------
+    // Start selected camera
+    // -------------------------------------------------
+    async function startCamera(deviceId) {
+        if (stream) stream.getTracks().forEach(t => t.stop());
+
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: deviceId } }
+        });
+
+        const video = document.getElementById("webcam");
+        video.srcObject = stream;
+
+        video.onloadeddata = () => predictLoop(video, deviceId);
+    }
+
+    // -------------------------------------------------
+    // Prediction Loop
+    // -------------------------------------------------
+    async function predictLoop(video, cameraName) {
+        const predictions = await model.predict(video);
+
+        predictions.forEach((pred, i) => {
+            document.getElementById("label-" + i).innerHTML =
+                `${pred.className}: ${(pred.probability * 100).toFixed(1)}%`;
+        });
+
+        checkAuthorized(predictions, cameraName);
+
+        requestAnimationFrame(() => predictLoop(video, cameraName));
+    }
+
+    // -------------------------------------------------
+    // Authorized detection
+    // -------------------------------------------------
+    function checkAuthorized(predictions, cameraName) {
+        predictions.forEach(pred => {
+            if (pred.className.toLowerCase() === "authorized" &&
+                pred.probability > 0.80) {
+
+                const video = document.getElementById("webcam");
+                video.classList.add("detected");
+
+                playDing();
+
+                saveLog(cameraName, pred.className, (pred.probability * 100).toFixed(1));
+
+                setTimeout(() => {
+                    video.classList.remove("detected");
+                }, 1000);
+            }
+        });
+    }
+
+    function playDing() {
+        if (Date.now() - lastDing > 2000) {  // prevent spam
+            document.getElementById("ding").play();
+            lastDing = Date.now();
+        }
+    }
+
+    // -------------------------------------------------
+    // Save log to Django
+    // -------------------------------------------------
+    function saveLog(cameraName, detected, confidence) {
+        fetch("/save-log/", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRFToken": getCSRF()
+            },
+            body: JSON.stringify({
+                camera_name: cameraName,
+                detected_class: detected,
+                confidence: confidence
+            })
+        });
+    }
+
+    function getCSRF() {
+        return document.cookie.match(/csrftoken=([^;]+)/)[1];
+    }
+
+    // -------------------------------------------------
+    // Initialize everything
+    // -------------------------------------------------
+    async function init() {
+        await loadModel();
+        await loadCameras();
+    }
+
+    init();
+</script>
+
+</body>
+</html>
